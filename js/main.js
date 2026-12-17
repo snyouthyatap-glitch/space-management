@@ -398,8 +398,27 @@ function createFacilityMemberPayload(base) {
         birthDate,
         phone,
         isSeongnamResident: base.isSeongnamResident ? "관내" : "관외",
+        referralSource: buildReferralSource(base.referralSource, base.referralOther),
         privacyConsent: Boolean(base.privacyConsent)
     };
+}
+
+// "기타"를 고르면 직접 적은 내용을 붙여 "기타: 내용"으로 저장한다. 내용이 없으면 빈 값.
+function buildReferralSource(choice, otherText) {
+    const source = String(choice || "").trim();
+    if (source !== "기타") return source;
+    const detail = String(otherText || "").trim();
+    return detail ? `기타: ${detail}` : "";
+}
+
+function syncReferralOtherInput() {
+    const select = document.getElementById("signupReferralSource");
+    const otherInput = document.getElementById("signupReferralOther");
+    if (!select || !otherInput) return;
+    const isOther = select.value === "기타";
+    otherInput.classList.toggle("hidden", !isOther);
+    otherInput.required = isOther;
+    if (!isOther) otherInput.value = "";
 }
 
 function collectCompanions(containerId) {
@@ -1850,6 +1869,8 @@ async function registerFacilityMember() {
         birthDate: document.getElementById("signupBirthDate")?.value,
         phone: state.verifiedSignupPhone,
         isSeongnamResident: document.getElementById("signupSeongnamResident")?.checked,
+        referralSource: document.getElementById("signupReferralSource")?.value,
+        referralOther: document.getElementById("signupReferralOther")?.value,
         privacyConsent: document.getElementById("signupPrivacyConsent")?.checked
     });
 
@@ -1869,6 +1890,11 @@ async function registerFacilityMember() {
 
     if (!isValidSignupPhone(payload.phone)) {
         setAlert("signupAlert", "연락처는 01012341234 형식의 휴대폰 번호만 입력할 수 있습니다.");
+        return;
+    }
+
+    if (!payload.referralSource) {
+        setAlert("signupAlert", "청년이봄을 알게 된 경로를 선택해 주세요. 기타를 고르셨다면 내용도 적어 주세요.");
         return;
     }
 
@@ -2049,6 +2075,12 @@ function setupListeners() {
         } finally {
             toggleLoading("birthUpdateSubmitBtn", false);
         }
+    });
+
+    document.getElementById("signupReferralSource")?.addEventListener("change", syncReferralOtherInput);
+    // reset()은 select 값만 되돌리므로, 되돌린 뒤 직접 입력 칸도 맞춰 숨긴다.
+    document.getElementById("signupForm")?.addEventListener("reset", () => {
+        setTimeout(syncReferralOtherInput, 0);
     });
 
     document.getElementById("signupForm")?.addEventListener("submit", async (event) => {
