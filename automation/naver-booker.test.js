@@ -283,6 +283,21 @@ test("상세 화면: 모든 칸을 잘리거나 붙지 않게 읽는다", () => 
   assert.equal(parsed.requestedAt, "2026. 11. 15.(일) 오후 4:53");
 });
 
+test("상세 화면: 2026-12에 바뀐 신청서 질문으로도 인원·목적을 읽는다", () => {
+  const { parseDetailFields } = require("./naver-booking-sync");
+  // 2026-12-19 실제 상세 화면의 '예약자입력정보' 칸 구성(값은 가짜).
+  const parsed = parseDetailFields([
+    { label: "요청사항", value: "총금액" },
+    { label: "상품", value: "청년 커넥트룸" },
+    { label: "수량", value: "1" },
+    { label: "이용자 나이를 입력해 주세요. (만 나이 기준)", value: "23" },
+    { label: "본인을 포함한 총 이용 인원을 입력해 주세요.", value: "4" },
+    { label: "공간 이용 목적을 입력해 주세요. (예: 스터디, 회의, 개인 작업 등)", value: "스터디" },
+  ]);
+  assert.equal(parsed.headcount, 4);
+  assert.equal(parsed.purpose, "스터디");
+});
+
 test("한 달 목록: 이용일을 읽고 오늘이용·오늘취소를 골라낸다", () => {
   const { rowUseDate, splitUpcomingRows, monthListUrl, parseDetailFields } = require("./naver-booking-sync");
   assert.equal(rowUseDate({ useDateTime: "26.11.18.수 13:00~16:00" }), "2026-11-18");
