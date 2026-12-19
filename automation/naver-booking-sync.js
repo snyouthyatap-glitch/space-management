@@ -57,6 +57,9 @@ const UPCOMING_DAYS = 30;
 const QUICK_FILTERS = [{ label: "확정대기", key: "pending_confirm" }];
 // 상세 화면은 새 예약·바뀐 예약만 연다(한 번 실행에 최대 개수). 나머지는 지난 결과를 다시 쓴다.
 const DETAIL_FETCH_LIMIT = 12;
+// 상세 화면 읽는 방식을 바꾸면 올린다. 번호가 다른 지난 결과는 상세를 다시 연다.
+// 2: 2026-12 네이버 신청서 질문이 '본인을 포함한 총 이용 인원을 입력해 주세요.'처럼 바뀐 것에 맞춤.
+const DETAIL_PARSER_VERSION = 2;
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const OUTPUT_DIR = path.join(REPO_ROOT, "outputs");
@@ -484,8 +487,10 @@ function parseDetailFields(fields, row = {}) {
   const reservationNo = (detailFieldValue(fields, /^예약번호$/).match(/\d{6,}/) || [""])[0];
   const productName = detailFieldValue(fields, /^상품$/);
   const useDateTime = detailFieldValue(fields, /^이용일시$/);
-  const purpose = detailFieldValue(fields, /^이용 목적$/);
-  const headcount = parseHeadcount(detailFieldValue(fields, /^이용 인원/));
+  // 예전 '이용 목적', 지금 '공간 이용 목적을 입력해 주세요. (예: 스터디, 회의, 개인 작업 등)'
+  const purpose = detailFieldValue(fields, /이용\s*목적/);
+  // 신청서 질문 문구는 센터가 바꿀 수 있다. 예전 '이용 인원(명)', 지금 '본인을 포함한 총 이용 인원을 입력해 주세요.'
+  const headcount = parseHeadcount(detailFieldValue(fields, /이용\s*인원/));
   // '확정' 값 뒤에는 처리한 곳(파트너센터·운영자)이 붙어 있어 날짜·시각만 남긴다.
   const requestedAt = detailDateTime(detailFieldValue(fields, /^신청$/));
   const confirmedAt = detailDateTime(detailFieldValue(fields, /^확정$/));
@@ -515,7 +520,8 @@ async function collectDetail(page) {
 
     for (const labelNode of candidates) {
       const label = clean(labelNode.textContent);
-      if (!label || label.length > 30) continue;
+      // 신청서 질문은 '공간 이용 목적을 입력해 주세요. (예: ...)'처럼 길 수 있다.
+      if (!label || label.length > 80) continue;
       const parent = labelNode.parentElement;
       const valueNode =
         labelNode.nextElementSibling ||
@@ -542,7 +548,7 @@ async function enrichRowsWithDetails(context, baseUrl, rows, timeoutMs, cache = 
 
     const signature = String(row.rawText || "");
     const cached = cache[row.reservationNo];
-    if (cached && cached.signature === signature) {
+    if (cached && cached.signature === signature && cached.version === DETAIL_PARSER_VERSION) {
       cached.seenAt = new Date().toISOString();
       enriched.push({ ...row, ...cached.parsed, detailUrl: url, detailCollectedAt: cached.collectedAt, detailCached: true });
       continue;
@@ -562,7 +568,13 @@ async function enrichRowsWithDetails(context, baseUrl, rows, timeoutMs, cache = 
       const detail = await collectDetail(detailPage);
       const parsedDetail = parseDetailFields(detail.detailFields, row);
       const collectedAt = new Date().toISOString();
-      cache[row.reservationNo] = { signature, parsed: parsedDetail, collectedAt, seenAt: collectedAt };
+      cache[row.reservationNo] = {
+        signature,
+        version: DETAIL_PARSER_VERSION,
+        parsed: parsedDetail,
+        collectedAt,
+        seenAt: collectedAt,
+      };
       saveDetailCache(cache); // 중간에 시간이 끝나도 다음 실행에서 다시 열지 않게 바로 저장한다.
       enriched.push({
         ...row,
@@ -706,4 +718,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseDetailFields, rowUseDate, splitUpcomingRows, monthListUrl };
+module.exports = { collectDetail, parseDetailFields, rowUseDate, splitUpcomingRows, monthListUrl };
