@@ -42,7 +42,7 @@ const HEADERS = {
   members: [
     'memberId', 'name', 'gender', 'birthDate', 'age', 'phone', 'phoneLastDigits', 'isSeongnamResident',
     'privacyConsent', 'optionalConsent', 'consentAt', 'status', 'role', 'createdAt', 'updatedAt',
-    'lastUsedAt', 'retentionHoldUntil', 'retentionHoldReason'
+    'lastUsedAt', 'retentionHoldUntil', 'retentionHoldReason', 'referralSource'
   ],
   visitLogs: ['logId', 'userId', 'memberType', 'name', 'gender', 'age', 'phone', 'phoneLastDigits', 'date', 'source', 'createdBy', 'createdAt'],
   printerLogs: ['logId', 'userId', 'name', 'gender', 'age', 'phone', 'phoneLastDigits', 'date', 'count', 'createdBy', 'createdAt', 'requestId'],
@@ -1576,7 +1576,8 @@ function handleRegisterFacilityMember_(payload) {
       consentAt: nowText_(),
       lastUsedAt: today_(),
       retentionHoldUntil: '',
-      retentionHoldReason: ''
+      retentionHoldReason: '',
+      referralSource: member.referralSource
     };
     appendObjectRow_(SHEET_NAMES.MEMBERS, HEADERS.members, row);
     return { ok: true, existing: false, member: publicMember_(memberRowToObject_(row)) };
@@ -3243,6 +3244,8 @@ function normalizeFacilityMember_(member) {
     phone: phone,
     phoneLastDigits: phone.slice(-4),
     isSeongnamResident: str_(member.isSeongnamResident) === '관내' ? '관내' : '관외',
+    // 청년이봄을 알게 된 경로. 화면에서 고른 값이거나 '기타: 직접 적은 내용'이다.
+    referralSource: str_(member.referralSource).replace(/\s+/g, ' ').slice(0, 60),
     privacyConsent: member.privacyConsent === true || str_(member.privacyConsent).toLowerCase() === 'true'
   };
 }
