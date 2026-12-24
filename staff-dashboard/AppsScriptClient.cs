@@ -183,6 +183,21 @@ internal sealed class AppsScriptClient
         }
     }
 
+    // 네이버 확정 대기 예약의 시간 목록을 통째로 바꿔, 웹 예약이 같은 시간에 들어오지 않게 한다.
+    public Task<NaverPendingHoldsResult> SetNaverPendingHoldsAsync(
+        DashboardSettings settings,
+        string password,
+        IReadOnlyList<string> holds,
+        CancellationToken cancellationToken) =>
+        ExecuteAdminActionAsync<NaverPendingHoldsResult>(
+            settings,
+            password,
+            "adminSetNaverPendingHolds",
+            session => new { adminSession = session, holds },
+            cancellationToken,
+            response => response.Ok,
+            response => response.Error);
+
     public Task<ReservationStatusUpdate> CompleteReservationUsageAsync(
         DashboardSettings settings,
         string password,

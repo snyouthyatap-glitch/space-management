@@ -24,6 +24,7 @@ internal static class SelfTest
         TestNoShowAndCancelStayVisible();
         TestNaverSheetRowsCombineByReservationNo();
         TestUpcomingSheetSyncItems();
+        TestNaverPendingHolds();
         TestPendingNoticeWindow();
         TestAutoUpdateRules();
         TestNaverTodayCancelRows();
@@ -651,6 +652,29 @@ internal static class SelfTest
         var wrong = cases.Where(item => Shown(item.Use) != item.Expected).Select(item => item.Use).ToList();
         if (wrong.Count > 0)
             throw new InvalidOperationException("네이버 확정대기 1주일 알림 테스트 실패: " + string.Join(" | ", wrong));
+    }
+
+    private static void TestNaverPendingHolds()
+    {
+        NaverBookingReservation Item(string no, string status, string product, string use) => new()
+        {
+            ReservationNo = no, Status = status, BookerName = "가짜", ProductName = product,
+            UseDateTime = use, Phone = "010-0000-0000"
+        };
+        var pending = Item("4", "신청", "청년 커넥트룸", "2027. 1. 2.(토) 오후 12:00~오후 3:00(3시간)");
+        var holds = NaverBookingParser.BuildPendingHolds(new NaverBookingSnapshot
+        {
+            AllPending =
+            [
+                pending,
+                Item("5", "신청", "[동아리실] 3층 Joy1", "2027. 1. 2.(토) 오후 1:00~오후 3:00"),
+                Item("6", "신청", "AI 커리어존 (청취Room1)", "2027. 3. 5.(금) 오전 10:00~오전 11:30")
+            ],
+            Upcoming = [pending, Item("7", "확정", "청년 커넥트룸", "2027. 1. 3.(일) 오후 1:00~오후 3:00")]
+        });
+        var shown = string.Join(",", holds);
+        if (shown != "4|2027-01-02|12:00|15:00|connectRoom,6|2027-03-05|10:00|11:30|careerRoom1")
+            throw new InvalidOperationException("네이버 확정 대기 시간 테스트 실패: " + shown);
     }
 
     private static void TestUpcomingSheetSyncItems()

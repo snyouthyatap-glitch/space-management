@@ -8,6 +8,9 @@ const FACILITY_MIN_AGE = 19;
 const FACILITY_MAX_AGE = 39;
 const ADMIN_ACCESS_HASH_PROPERTY = 'ADMIN_ACCESS_HASH';
 const ADMIN_SESSION_SECONDS = 1800;
+// 네이버 '신청'(확정 대기) 예약이 잡고 있는 시간. 이름·연락처 없이 날짜·시간·공간만 둔다.
+const NAVER_PENDING_HOLDS_PROPERTY = 'NAVER_PENDING_HOLDS';
+const NAVER_PENDING_HOLDS_LIMIT = 60;
 const PENDING_CALENDAR_MONTHS_PROPERTY = 'PENDING_OPERATION_CALENDAR_MONTHS';
 
 const SHEET_NAMES = {
@@ -172,6 +175,8 @@ function dispatchWebAction_(action, payload) {
       return handleAdminEnsureNaverReservation_(payload);
     case 'adminEnsureNaverReservations':
       return handleAdminEnsureNaverReservations_(payload);
+    case 'adminSetNaverPendingHolds':
+      return handleAdminSetNaverPendingHolds_(payload);
     case 'adminUpdateReservationRequestStatus':
       return handleAdminUpdateReservationRequestStatus_(payload);
     case 'adminMonthlyPerformance':
@@ -311,6 +316,59 @@ function handleAdminEnsureNaverReservations_(payload) {
       }
     })
   };
+}
+
+// 네이버 확정 대기 예약은 승인 전이라 '네이버 예약' 시트에는 넣지 않는다.
+// 대신 그 시간에 웹 예약이 겹쳐 들어오지 않게, 직원 프로그램이 보낸 목록으로 통째로 바꿔 둔다.
+// holds: ['예약번호|2027-01-02|12:00|15:00|connectRoom', ...]
+function handleAdminSetNaverPendingHolds_(payload) {
+  if (!Array.isArray(payload && payload.holds)) throw new Error('네이버 확정 대기 목록이 없습니다.');
+  const holds = payload.holds
+    .map(parseNaverPendingHold_)
+    .filter(function(hold) { return hold && hold.date >= today_(); })
+    .slice(0, NAVER_PENDING_HOLDS_LIMIT);
+  PropertiesService.getScriptProperties().setProperty(
+    NAVER_PENDING_HOLDS_PROPERTY,
+    JSON.stringify(holds.map(function(hold) {
+      return [hold.id, hold.date, hold.startTime, hold.endTime, hold.spaceType].join('|');
+    }))
+  );
+  return { ok: true, count: holds.length };
+}
+
+function parseNaverPendingHold_(value) {
+  const parts = str_(value).split('|');
+  const hold = {
+    id: digits_(parts[0]),
+    date: normalizeSheetDate_(parts[1]),
+    startTime: normalizeSheetTime_(parts[2]),
+    endTime: normalizeSheetTime_(parts[3]),
+    spaceType: str_(parts[4])
+  };
+  const knownSpace = hold.spaceType === 'connectRoom' || isCareerRoomType_(hold.spaceType);
+  return hold.id && hold.date && hold.startTime && hold.endTime > hold.startTime && knownSpace ? hold : null;
+}
+
+function getNaverPendingHolds_(spaceType, date) {
+  let saved = [];
+  try {
+    saved = JSON.parse(
+      PropertiesService.getScriptProperties().getProperty(NAVER_PENDING_HOLDS_PROPERTY) || '[]'
+    );
+  } catch (error) {
+    saved = [];
+  }
+  return (Array.isArray(saved) ? saved : []).map(parseNaverPendingHold_).filter(function(hold) {
+    return hold && hold.date === date && roomResourcesConflict_(hold.spaceType, spaceType);
+  });
+}
+
+// 새 웹 신청만 막는다. 직원이 먼저 들어온 웹 신청을 승인하는 것은 막지 않는다.
+function assertNoNaverPendingHoldConflict_(spaceType, date, startTime, endTime) {
+  const conflict = getNaverPendingHolds_(spaceType, date).some(function(hold) {
+    return timeRangesOverlap_(hold.startTime, hold.endTime, startTime, endTime);
+  });
+  if (conflict) throw new Error('해당 시간대에는 이미 예약이 있습니다.');
 }
 
 function handleAdminEnsureNaverReservation_(payload) {
@@ -1743,6 +1801,7 @@ function handleSubmitSpaceReservationRequest_(payload) {
 
   return withScriptLock_(function() {
     assertNoReservationRequestConflict_(spaceType, date, startTime, endTime, '');
+    assertNoNaverPendingHoldConflict_(spaceType, date, startTime, endTime);
     const requestId = 'web-' + Utilities.getUuid();
     appendObjectRow_(SHEET_NAMES.RESERVATION_REQUESTS, HEADERS.reservationRequests, {
       requestId: requestId,
@@ -4109,7 +4168,23 @@ function getPublicSpaceReservations_(spaceType, date) {
         headcount: safePositiveInteger_(reservation.headcount, 1)
       };
     });
-  return naver.concat(web).sort(function(a, b) {
+  const naverIds = naver.map(function(reservation) { return reservation.id; });
+  const pending = getNaverPendingHolds_(spaceType, date)
+    .map(function(hold) {
+      return {
+        id: 'naver:' + hold.id,
+        source: 'naver',
+        status: '신청',
+        spaceType: hold.spaceType,
+        placeName: getReservationSpaceLabel_(hold.spaceType),
+        date: hold.date,
+        startTime: hold.startTime,
+        endTime: hold.endTime,
+        headcount: 1
+      };
+    })
+    .filter(function(reservation) { return naverIds.indexOf(reservation.id) === -1; });
+  return naver.concat(pending, web).sort(function(a, b) {
     return str_(a.startTime).localeCompare(str_(b.startTime));
   });
 }

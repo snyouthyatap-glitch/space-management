@@ -1884,8 +1884,10 @@ body::after {
 }
 
 .booking-status-item {
-    display: grid;
-    gap: 2px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
 }
 
 .booking-status-item strong {
@@ -1932,6 +1934,19 @@ body::after {
     background: #e4ddd8;
     color: #897d76;
     cursor: not-allowed;
+}
+
+.time-slot.selected:disabled {
+    opacity: 1 !important;
+    border-color: var(--brand-green);
+    background: var(--brand-green);
+    color: #fff;
+}
+
+.time-slot-mark {
+    display: block;
+    font-size: 0.72rem;
+    font-weight: 700;
 }
 
 .booking-request-form {

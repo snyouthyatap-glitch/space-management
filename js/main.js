@@ -1324,6 +1324,17 @@ function timeToMinutes(time) {
     return hour * 60 + minute;
 }
 
+// 화면에 보이는 시각. 마지막 시각(21:00)은 종료 시간으로만 고를 수 있다.
+function createTimeMarks() {
+    const slots = createTimeSlots();
+    return [...slots, slotEndTime(slots[slots.length - 1])];
+}
+
+function bookingEndMark() {
+    if (!state.booking.selectionComplete || !state.booking.selectedSlots.length) return "";
+    return slotEndTime([...state.booking.selectedSlots].sort().at(-1));
+}
+
 function slotEndTime(slot) {
     const minutes = timeToMinutes(slot) + BOOKING_SLOT_MINUTES;
     return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
@@ -1498,6 +1509,7 @@ function renderBookingStatus(reservations) {
     const list = document.getElementById("bookingStatusList");
     if (!list) return;
     list.replaceChildren();
+    if (state.booking.availability.loading || state.booking.availability.error) return;
     if (!reservations.length) {
         const empty = document.createElement("div");
         empty.className = "booking-status-empty";
@@ -1509,10 +1521,11 @@ function renderBookingStatus(reservations) {
     reservations.forEach((reservation) => {
         const item = document.createElement("div");
         item.className = "booking-status-item";
-        item.innerHTML = `
-            <strong>${reservation.startTime || "-"} ~ ${reservation.endTime || "-"}</strong>
-            <span>${reservation.placeName || "예약 공간"} · ${reservation.headcount || 1}명</span>
-        `;
+        const time = document.createElement("strong");
+        time.textContent = `${reservation.startTime || "-"} ~ ${reservation.endTime || "-"}`;
+        const label = document.createElement("span");
+        label.textContent = "예약 있음";
+        item.append(time, label);
         list.append(item);
     });
 }
@@ -1613,26 +1626,26 @@ function bookingSelectionMessage(rangeText) {
     if (state.booking.availability.loading) return "예약 현황을 불러오는 중입니다.";
     if (state.booking.availability.error) return state.booking.availability.error;
     if (rangeText) return `선택 시간 ${rangeText}`;
-    if (state.booking.pendingStartSlot) return `시작 시간 ${state.booking.pendingStartSlot} 선택됨. 종료 시간을 눌러 주세요.`;
+    if (state.booking.pendingStartSlot) return `시작 시간 ${state.booking.pendingStartSlot} 선택됨. 이용이 끝나는 시간을 눌러 주세요.`;
     return "시작 시간을 선택해 주세요.";
 }
 
 function selectedSlotRange(startSlot, endSlot, reservations, reservedSlots = []) {
-    const allSlots = createTimeSlots();
-    const startIndex = allSlots.indexOf(startSlot);
-    const endIndex = allSlots.indexOf(endSlot);
-    if (startIndex < 0 || endIndex < 0) return [];
+    // endSlot은 실제로 이용이 끝나는 시각이다. 10:00 → 12:00이면 11:30 칸까지 쓴다.
+    const marks = createTimeMarks();
+    const startIndex = marks.indexOf(startSlot);
+    const endIndex = marks.indexOf(endSlot);
+    if (startIndex < 0 || endIndex <= startIndex) return [];
 
-    const [start, end] = [startIndex, endIndex].sort((a, b) => a - b);
-    const range = start === end ? [allSlots[start]] : allSlots.slice(start, end);
+    const range = marks.slice(startIndex, endIndex);
     if (range.some((slot) => isBookingSlotUnavailable(slot, reservations, reservedSlots))) {
         return [];
     }
     return range;
 }
 
-function handleTimeSlotClick(slot, booked) {
-    if (booked || state.booking.availability.loading || state.booking.availability.error) return;
+function handleTimeSlotClick(slot, disabled) {
+    if (disabled || state.booking.availability.loading || state.booking.availability.error) return;
     const reservations = getBookingReservations(state.booking.activeSpace, state.booking.selectedDate);
     const reservedSlots = getBookingReservedSlots(state.booking.activeSpace, state.booking.selectedDate);
 
@@ -1640,6 +1653,19 @@ function handleTimeSlotClick(slot, booked) {
         state.booking.pendingStartSlot = slot;
         state.booking.selectedSlots = [slot];
         state.booking.selectionComplete = false;
+        renderBookingTime();
+        return;
+    }
+
+    if (slot === state.booking.pendingStartSlot) {
+        resetBookingSelection();
+        renderBookingTime();
+        return;
+    }
+
+    if (slot < state.booking.pendingStartSlot) {
+        state.booking.pendingStartSlot = slot;
+        state.booking.selectedSlots = [slot];
         renderBookingTime();
         return;
     }
@@ -1686,19 +1712,35 @@ function renderBookingTime() {
     renderBookingStatus(reservations);
 
     grid.replaceChildren();
-    createTimeSlots().forEach((slot) => {
-        const booked = isBookingSlotUnavailable(slot, reservations, reservedSlots);
-        const selected = state.booking.selectedSlots.includes(slot);
+    const closingTime = createTimeMarks().at(-1);
+    const startSlot = state.booking.selectedSlots.length ? [...state.booking.selectedSlots].sort()[0] : "";
+    const endMark = bookingEndMark();
+    const choosingEnd = Boolean(state.booking.pendingStartSlot) && !state.booking.selectionComplete;
+    createTimeMarks().forEach((slot) => {
+        const isEnd = slot === endMark;
+        // 다음 예약이 시작하는 시각이라도, 거기까지 비어 있으면 종료 시간으로 고를 수 있다.
+        const canEndHere = choosingEnd && slot > startSlot &&
+            selectedSlotRange(startSlot, slot, reservations, reservedSlots).length > 0;
+        const unavailable = slot === closingTime || isBookingSlotUnavailable(slot, reservations, reservedSlots);
+        const disabled = unavailable && !canEndHere;
+        const booked = unavailable && !canEndHere && !isEnd && slot !== closingTime;
+        const selected = isEnd || state.booking.selectedSlots.includes(slot);
         const button = document.createElement("button");
         button.type = "button";
         button.className = "time-slot";
         button.textContent = slot;
         button.dataset.slot = slot;
-        button.disabled = booked;
+        if (slot === startSlot || isEnd) {
+            const mark = document.createElement("small");
+            mark.className = "time-slot-mark";
+            mark.textContent = isEnd ? "종료" : "시작";
+            button.append(mark);
+        }
+        button.disabled = disabled;
         button.classList.toggle("selected", selected);
         button.classList.toggle("pending", state.booking.pendingStartSlot === slot && !state.booking.selectionComplete);
         button.classList.toggle("booked", booked);
-        button.addEventListener("click", () => handleTimeSlotClick(slot, booked));
+        button.addEventListener("click", () => handleTimeSlotClick(slot, disabled));
         grid.append(button);
     });
 

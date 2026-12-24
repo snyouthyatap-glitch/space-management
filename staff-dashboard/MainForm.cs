@@ -2444,6 +2444,7 @@ internal sealed class MainForm : Form
             _naverBookingCheckedAt = DateTime.Now;
             var displayedTodayUseCount = MergeNaverTodayUseReservations(naverSnapshot);
             var sheetChanges = await SyncNaverReservationsToSheetAsync(naverSnapshot);
+            await SyncNaverPendingHoldsAsync(naverSnapshot);
             var sheetText = sheetChanges > 0 ? $" · 시트 반영 {sheetChanges}" : "";
             var pending = naverSnapshot.PendingConfirm;
             UpdateNaverPendingButton(pending.Count);
@@ -2563,6 +2564,28 @@ internal sealed class MainForm : Form
         }
         if (changed > 0) _ = RefreshDashboardAsync();
         return changed;
+    }
+
+    private string? _naverPendingHoldsSent;
+
+    // 확정된 예약을 시트에 먼저 넣은 뒤 부른다. 그래야 확정되는 순간에도 그 시간이 비지 않는다.
+    private async Task SyncNaverPendingHoldsAsync(NaverBookingSnapshot snapshot)
+    {
+        if (_demoMode || string.IsNullOrWhiteSpace(_password)) return;
+        var holds = NaverBookingParser.BuildPendingHolds(snapshot);
+        var signature = string.Join("\n", holds);
+        if (signature == _naverPendingHoldsSent) return;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await _client.SetNaverPendingHoldsAsync(_settings, _password, holds, timeout.Token);
+            _naverPendingHoldsSent = signature;
+        }
+        catch (Exception exception)
+        {
+            // 서버가 아직 새 버전이 아니거나 연결이 끊긴 경우. 다음 확인 때 다시 보낸다.
+            LogNaverRun("네이버 확정 대기 시간 반영", -1, "", exception.Message);
+        }
     }
 
     private static string DescribeNaverSheetField(string field) => field switch

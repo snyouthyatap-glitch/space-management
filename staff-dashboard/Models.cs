@@ -198,6 +198,8 @@ internal sealed class NaverBookingSnapshot
     public List<NaverBookingReservation> TodayCancel { get; init; } = [];
     // 이용일 기준 오늘부터 30일 목록(모든 상태). 서버 '네이버 예약' 시트를 미리 맞추는 데 쓴다.
     public List<NaverBookingReservation> Upcoming { get; init; } = [];
+    // 확정 대기 전체(알림용 1주일 제한 없음). 웹 예약에서 그 시간을 막는 데 쓴다.
+    public List<NaverBookingReservation> AllPending { get; init; } = [];
 }
 
 internal sealed class NaverBookingReservation
@@ -235,6 +237,15 @@ internal sealed class NaverReservationEnsureResult
 
     [JsonPropertyName("reservationId")]
     public string ReservationId { get; set; } = "";
+}
+
+internal sealed class NaverPendingHoldsResult
+{
+    [JsonPropertyName("ok")]
+    public bool Ok { get; set; }
+
+    [JsonPropertyName("error")]
+    public string Error { get; set; } = "";
 }
 
 internal sealed class NaverReservationEnsureBatchResult
