@@ -31,7 +31,8 @@ internal static class NaverBookingParser
                 .ToList(),
             TodayUse = ReadResultRows(results, "today_use"),
             TodayCancel = ReadResultRows(results, "today_cancel"),
-            Upcoming = ReadResultRows(results, "upcoming")
+            Upcoming = ReadResultRows(results, "upcoming"),
+            AllPending = ReadResultRows(results, "pending_confirm").Where(IsPendingApplication).ToList()
         };
     }
 
@@ -104,6 +105,20 @@ internal static class NaverBookingParser
         }
         return items;
     }
+
+    // 확정 대기 예약이 잡고 있는 시간. 서버가 웹 예약에서 막는다. 이름·연락처는 보내지 않는다.
+    // 형식: 예약번호|날짜|시작|종료|공간
+    public static List<string> BuildPendingHolds(NaverBookingSnapshot snapshot) =>
+        snapshot.AllPending
+            .Concat(snapshot.Upcoming.Where(IsPendingApplication))
+            .Where(item => !IsOtherProduct(item))
+            .Select(item => (Item: item, Entry: ConvertTodayUseReservation(item)))
+            .Where(pair => IsSyncable(pair.Item, pair.Entry))
+            .Select(pair => string.Join("|", pair.Item.ReservationNo, pair.Entry.Date,
+                pair.Entry.StartTime, pair.Entry.EndTime, pair.Entry.SpaceType))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToList();
 
     // 네이버 예약자관리 목록에는 다른 상품([동아리실] 등)도 섞여 나온다.
     // 상품명을 알고, 그게 커리어존·커넥트룸이 아니면 뺀다. 상품명을 모르면 남긴다.
