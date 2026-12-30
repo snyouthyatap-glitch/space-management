@@ -441,6 +441,130 @@ internal sealed class ManualCompanion
     public int Age { get; set; }
 }
 
+// 행사 명단 한 사람. AgeOrBirth는 "27" 또는 "1998-03-02"이고, 모르는 값은 빈칸이다.
+internal sealed class RosterPerson
+{
+    public string Name { get; set; } = "";
+    public string Gender { get; set; } = "";
+    public string AgeOrBirth { get; set; } = "";
+    public string Phone { get; set; } = "";
+}
+
+internal sealed class RosterReadResult
+{
+    public List<RosterPerson> People { get; set; } = [];
+    public int DuplicateCount { get; set; }
+    public int AbsentCount { get; set; }
+}
+
+internal sealed class EventVisitResult
+{
+    [JsonPropertyName("ok")]
+    public bool Ok { get; set; }
+
+    [JsonPropertyName("error")]
+    public string Error { get; set; } = "";
+
+    [JsonPropertyName("added")]
+    public int Added { get; set; }
+
+    [JsonPropertyName("linked")]
+    public int Linked { get; set; }
+
+    [JsonPropertyName("skipped")]
+    public List<string> Skipped { get; set; } = [];
+
+    [JsonPropertyName("sameDayEvents")]
+    public List<StaffEntry> SameDayEvents { get; set; } = [];
+}
+
+// 직원이 직접 등록한 기록 한 건(행사 방문 묶음 또는 공간일지)
+internal sealed class StaffEntry
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = "";
+
+    [JsonPropertyName("kind")]
+    public string Kind { get; set; } = "";
+
+    [JsonPropertyName("title")]
+    public string Title { get; set; } = "";
+
+    [JsonPropertyName("date")]
+    public string Date { get; set; } = "";
+
+    [JsonPropertyName("headcount")]
+    public int Headcount { get; set; }
+
+    [JsonPropertyName("createdAt")]
+    public string CreatedAt { get; set; } = "";
+}
+
+internal sealed class StaffEntryList
+{
+    [JsonPropertyName("ok")]
+    public bool Ok { get; set; }
+
+    [JsonPropertyName("error")]
+    public string Error { get; set; } = "";
+
+    [JsonPropertyName("entries")]
+    public List<StaffEntry> Entries { get; set; } = [];
+}
+
+internal sealed class StaffEntryDeleteResult
+{
+    [JsonPropertyName("ok")]
+    public bool Ok { get; set; }
+
+    [JsonPropertyName("error")]
+    public string Error { get; set; } = "";
+
+    [JsonPropertyName("deleted")]
+    public int Deleted { get; set; }
+}
+
+internal sealed class RoomLogGuest
+{
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = "";
+
+    [JsonPropertyName("gender")]
+    public string Gender { get; set; } = "";
+
+    [JsonPropertyName("age")]
+    public int Age { get; set; }
+}
+
+internal sealed class RoomLogRequest
+{
+    public string Date { get; set; } = "";
+    public string SpaceType { get; set; } = "";
+    public string StartTime { get; set; } = "";
+    public string EndTime { get; set; } = "";
+    public string Purpose { get; set; } = "";
+    public string MemberId { get; set; } = "";
+    public RoomLogGuest? Guest { get; set; }
+    public List<ManualCompanion> Companions { get; } = [];
+    public int UnknownCount { get; set; }
+    public bool AddVisit { get; set; }
+}
+
+internal sealed class RoomLogResult
+{
+    [JsonPropertyName("ok")]
+    public bool Ok { get; set; }
+
+    [JsonPropertyName("error")]
+    public string Error { get; set; } = "";
+
+    [JsonPropertyName("headcount")]
+    public int Headcount { get; set; }
+
+    [JsonPropertyName("visitCreated")]
+    public bool VisitCreated { get; set; }
+}
+
 internal sealed class AdminChallenge
 {
     [JsonPropertyName("ok")]

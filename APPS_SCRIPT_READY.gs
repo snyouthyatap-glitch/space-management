@@ -177,6 +177,14 @@ function dispatchWebAction_(action, payload) {
       return handleAdminEnsureNaverReservations_(payload);
     case 'adminSetNaverPendingHolds':
       return handleAdminSetNaverPendingHolds_(payload);
+    case 'adminAddEventVisits':
+      return handleAdminAddEventVisits_(payload);
+    case 'adminAddRoomLog':
+      return handleAdminAddRoomLog_(payload);
+    case 'adminListStaffEntries':
+      return handleAdminListStaffEntries_(payload);
+    case 'adminDeleteStaffEntry':
+      return handleAdminDeleteStaffEntry_(payload);
     case 'adminUpdateReservationRequestStatus':
       return handleAdminUpdateReservationRequestStatus_(payload);
     case 'adminMonthlyPerformance':
@@ -628,6 +636,370 @@ function handleAdminUpdateReservationRequestStatus_(payload) {
 }
 
 // 실적 기간: month(YYYY-MM) 하나 또는 startDate~endDate(YYYY-MM-DD, 최대 366일)
+// ===== 직원 직접 등록(행사 방문 명단, 공간일지) =====
+// 행사 방문은 한 사람당 방문일지 한 줄로 남긴다. logId는 'event-묶음번호-순번', source는 'event:행사 이름'이다.
+// 회원으로 확인된 사람만 회원 정보와 잇고, 회원이 아닌 사람의 이름·연락처는 저장하지 않는다.
+const EVENT_VISIT_SOURCE_PREFIX = 'event:';
+const EVENT_VISIT_CHUNK_LIMIT = 50;
+const STAFF_MANUAL_ROOM_LOG = 'staff-manual';
+
+function isEventVisitRow_(row) {
+  return str_(row && row.source).indexOf(EVENT_VISIT_SOURCE_PREFIX) === 0;
+}
+
+function assertStaffEntryDate_(value) {
+  const date = str_(value);
+  if (!isPerformanceDateKey_(date)) throw new Error('날짜를 확인해 주세요.');
+  if (date > today_()) throw new Error('미래 날짜는 등록할 수 없습니다.');
+  return date;
+}
+
+function assertStaffEntryId_(value) {
+  const id = str_(value);
+  if (!/^[A-Za-z0-9]{8,40}$/.test(id)) throw new Error('등록 번호를 확인해 주세요.');
+  return id;
+}
+
+function clearStaffEntryCaches_(date) {
+  clearReservationCaches_(date);
+  CacheService.getScriptCache().remove('staff-dashboard-checkins-v1:' + date.slice(0, 7));
+}
+
+// people: [{ n: 이름, g: 성별, a: 나이, b: 생년월일, p: 전화번호 }] 모두 비어 있으면 인원수만 센다.
+// 주소 길이 한도 때문에 직원 프로그램이 명단을 나눠 보낸다(offset = 이 묶음의 첫 순번).
+// 같은 묶음번호·순번은 다시 보내도 한 번만 저장된다. preview면 저장하지 않고 결과만 계산한다.
+function handleAdminAddEventVisits_(payload) {
+  const date = assertStaffEntryDate_(payload.date);
+  const batchId = assertStaffEntryId_(payload.batchId);
+  const title = str_(payload.title).replace(/\s+/g, ' ').slice(0, 60);
+  const offset = Number(payload.offset || 0);
+  const people = Array.isArray(payload.people) ? payload.people : [];
+  if (!title) throw new Error('행사 이름을 입력해 주세요.');
+  if (!Number.isInteger(offset) || offset < 0) throw new Error('명단 순서를 확인해 주세요.');
+  if (people.length < 1 || people.length > EVENT_VISIT_CHUNK_LIMIT) {
+    throw new Error('한 번에 등록할 수 있는 인원을 확인해 주세요.');
+  }
+  const preview = payload.preview === true;
+  const persons = people.map(function(item) { return normalizeEventPerson_(item, date); });
+
+  return withScriptLock_(function() {
+    const visits = getRowsAsObjectsWhere_(SHEET_NAMES.VISIT_LOGS, HEADERS.visitLogs, 'date', function(value) {
+      return normalizeSheetDate_(value) === date;
+    });
+    const savedLogIds = {};
+    const visitedMembers = {};
+    const visitedNames = {};
+    visits.forEach(function(row) {
+      savedLogIds[str_(row.logId)] = true;
+      if (str_(row.userId)) visitedMembers[str_(row.userId)] = true;
+      const nameKey = normalizeNameKey_(row.name);
+      if (nameKey) visitedNames[nameKey] = str_(row.gender);
+    });
+
+    const needsMembers = persons.some(function(person) { return person.phone || person.birthDate; });
+    const lookup = needsMembers ? buildEventMemberLookup_() : { byPhone: {}, byNameBirth: {} };
+    const now = nowText_();
+    const rows = [];
+    const skipped = [];
+    const linkedEntries = [];
+    let added = 0;
+    persons.forEach(function(person, index) {
+      const logId = 'event-' + batchId + '-' + String(offset + index);
+      if (savedLogIds[logId]) {
+        added += 1;
+        return;
+      }
+      const nameKey = normalizeNameKey_(person.name);
+      const entry = lookup.byPhone[person.phone] ||
+        (nameKey && person.birthDate ? lookup.byNameBirth[nameKey + '|' + person.birthDate] : null);
+      const member = entry ? entry.member : null;
+      // 전화번호도 생년월일도 없으면 같은 날 방문 기록의 이름으로만 비교한다.
+      const sameName = !member && !person.phone && !person.birthDate && nameKey &&
+        visitedNames[nameKey] !== undefined &&
+        (!person.gender || !visitedNames[nameKey] || visitedNames[nameKey] === person.gender);
+      if ((member && visitedMembers[member.id]) || sameName) {
+        skipped.push(person.name || (member && member.name) || '이름 없음');
+        return;
+      }
+      if (member) {
+        visitedMembers[member.id] = true;
+        linkedEntries.push(entry);
+      }
+      const age = member && member.birthDate ? calcAgeOnDate_(member.birthDate, date) : person.age;
+      rows.push({
+        logId: logId,
+        userId: member ? member.id : '',
+        memberType: member ? member.role : 'event',
+        name: member ? member.name : '',
+        gender: member ? member.gender : person.gender,
+        age: age || '',
+        phone: member ? member.phone : '',
+        phoneLastDigits: member ? member.phoneLastDigits : '',
+        date: date,
+        source: EVENT_VISIT_SOURCE_PREFIX + title,
+        createdBy: 'admin',
+        createdAt: now
+      });
+      added += 1;
+    });
+
+    if (!preview && rows.length > 0) {
+      const sheet = getOrCreateSheet_(SHEET_NAMES.VISIT_LOGS, HEADERS.visitLogs);
+      ensureSheetHeaders_(sheet, HEADERS.visitLogs);
+      const missingRows = sheet.getLastRow() + rows.length - sheet.getMaxRows();
+      if (missingRows > 0) sheet.insertRowsAfter(sheet.getMaxRows(), missingRows);
+      sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, HEADERS.visitLogs.length)
+        .setValues(rows.map(function(row) {
+          return HEADERS.visitLogs.map(function(header) { return row[header]; });
+        }));
+      linkedEntries.forEach(function(entry) {
+        if (entry.member.role !== 'guest') updateMemberLastUsedAt_(entry.member.id, date, entry);
+      });
+      clearStaffEntryCaches_(date);
+    }
+    return {
+      ok: true,
+      added: added,
+      linked: linkedEntries.length,
+      skipped: skipped,
+      sameDayEvents: summarizeEventVisits_(visits).filter(function(item) {
+        return item.id !== 'event:' + batchId;
+      })
+    };
+  });
+}
+
+function normalizeEventPerson_(item, date) {
+  const source = item || {};
+  const birthDate = normalizeBirthDate_(source.b);
+  const validBirth = isValidBirthDate_(birthDate) && birthDate <= date;
+  const age = validBirth ? calcAgeOnDate_(birthDate, date) : Number(source.a || 0);
+  const phone = normalizeStoredMemberPhone_(source.p);
+  return {
+    name: str_(source.n).slice(0, 40),
+    gender: isValidGender_(str_(source.g)) ? str_(source.g) : '',
+    age: Number.isInteger(age) && age >= 1 && age <= 110 ? age : 0,
+    birthDate: validBirth ? birthDate : '',
+    phone: isValidPhone_(phone) ? phone : ''
+  };
+}
+
+// 명단 전체를 한 사람씩 찾으면 느려서 회원 시트를 한 번만 읽는다.
+function buildEventMemberLookup_() {
+  const sheet = getOrCreateSheet_(SHEET_NAMES.MEMBERS, HEADERS.members);
+  const result = { byPhone: {}, byNameBirth: {} };
+  if (sheet.getLastRow() < 2) return result;
+  const context = memberHeaderContext_(sheet);
+  sheet.getRange(2, 1, sheet.getLastRow() - 1, context.width).getValues().forEach(function(values, index) {
+    const row = {};
+    HEADERS.members.forEach(function(header) {
+      const column = context.columnByHeader[header.toLowerCase()];
+      row[header] = column ? values[column - 1] : '';
+    });
+    const member = memberRowToObject_(row);
+    if (!member.id || !isActiveMember_(member)) return;
+    const entry = { sheet: sheet, rowNumber: index + 2, headerContext: context, member: member };
+    if (isValidPhone_(member.phone) && !result.byPhone[member.phone]) result.byPhone[member.phone] = entry;
+    if (member.birthDate) {
+      const key = normalizeNameKey_(member.name) + '|' + member.birthDate;
+      if (!result.byNameBirth[key]) result.byNameBirth[key] = entry;
+    }
+  });
+  return result;
+}
+
+function eventVisitBatchId_(logId) {
+  const match = str_(logId).match(/^event-([A-Za-z0-9]{8,40})-\d+$/);
+  return match ? match[1] : '';
+}
+
+function summarizeEventVisits_(rows) {
+  const batches = {};
+  rows.filter(isEventVisitRow_).forEach(function(row) {
+    const batchId = eventVisitBatchId_(row.logId);
+    if (!batchId) return;
+    if (!batches[batchId]) {
+      batches[batchId] = {
+        id: 'event:' + batchId,
+        kind: '행사 방문',
+        title: str_(row.source).slice(EVENT_VISIT_SOURCE_PREFIX.length),
+        date: normalizeSheetDate_(row.date),
+        headcount: 0,
+        createdAt: normalizeDashboardDateTime_(row.createdAt, normalizeSheetDate_(row.date))
+      };
+    }
+    batches[batchId].headcount += 1;
+  });
+  return Object.keys(batches).map(function(key) { return batches[key]; });
+}
+
+// 예약 없이 쓴 공간의 이용일지를 직원이 넣는다. 성별·나이를 모르는 인원은 unknownCount로 받는다.
+function handleAdminAddRoomLog_(payload) {
+  const date = assertStaffEntryDate_(payload.date);
+  const requestId = assertStaffEntryId_(payload.requestId);
+  const spaceType = normalizeReservationSpaceType_(payload.spaceType);
+  const startTime = normalizeTime_(payload.startTime);
+  const endTime = normalizeTime_(payload.endTime);
+  const purpose = str_(payload.purpose);
+  const unknownCount = Number(payload.unknownCount || 0);
+  if (!startTime || !endTime || endTime <= startTime) {
+    throw new Error('종료 시간은 시작 시간보다 늦어야 합니다.');
+  }
+  if (!purpose) throw new Error('이용 목적을 입력해 주세요.');
+  if (purpose.length > 200) throw new Error('이용 목적은 200자 이내로 입력해 주세요.');
+  if (!Number.isInteger(unknownCount) || unknownCount < 0 || unknownCount > 200) {
+    throw new Error('추가 인원수를 확인해 주세요.');
+  }
+
+  let member;
+  if (str_(payload.memberId)) {
+    member = requireActiveMember_(payload.memberId);
+    if (!member.birthDate) throw new Error('회원 생년월일을 먼저 등록해 주세요.');
+  } else {
+    const guest = payload.guest || {};
+    const person = normalizeCompanions_([guest], 1)[0];
+    member = {
+      id: '', role: 'guest', name: str_(guest.name, '비회원').slice(0, 40), gender: person.gender,
+      age: person.age, birthDate: '', phone: '', phoneLastDigits: ''
+    };
+  }
+  const roomData = {
+    date: date, startTime: startTime, endTime: endTime, purpose: purpose,
+    companions: normalizeCompanions_(payload.companions, 50)
+  };
+
+  return withScriptLock_(function() {
+    assertNoRoomLogConflict_(getRoomLogSheetName_(spaceType), member, spaceType, roomData);
+    assertNoOpenReservationForRoomLog_(spaceType, date, startTime, endTime);
+    const row = buildRoomLogRow_(member, spaceType, roomData, {
+      createdBy: 'admin', dedupeStatus: STAFF_MANUAL_ROOM_LOG
+    });
+    row.logId = 'manual-' + requestId;
+    if (unknownCount > 0) {
+      row.headcount += unknownCount;
+      row.companionCount += unknownCount;
+      row.participants += ', 미상 ' + unknownCount + '명';
+    }
+    appendObjectRow_(getRoomLogSheetName_(spaceType), HEADERS.roomLogs, row);
+
+    let visitCreated = false;
+    if (payload.addVisit === true && !hasVisitLog_(member.id, date)) {
+      appendObjectRow_(SHEET_NAMES.VISIT_LOGS, HEADERS.visitLogs, {
+        logId: 'manual-visit-' + requestId,
+        userId: member.id,
+        memberType: member.role,
+        name: member.id ? member.name : '',
+        gender: member.gender,
+        age: row.age,
+        phone: member.phone,
+        phoneLastDigits: member.phoneLastDigits,
+        date: date,
+        source: 'admin-manual',
+        createdBy: 'admin',
+        createdAt: nowText_()
+      });
+      visitCreated = true;
+    }
+    if (member.id && member.role !== 'guest') updateMemberLastUsedAt_(member.id, date);
+    markOperationCalendarMonthPending_(date);
+    clearStaffEntryCaches_(date);
+    return { ok: true, headcount: row.headcount, visitCreated: visitCreated };
+  });
+}
+
+// 같은 시간에 처리 안 된 예약이 있으면 그 예약에서 일지를 내야 '일지 미제출'로 남지 않는다.
+function assertNoOpenReservationForRoomLog_(spaceType, date, startTime, endTime) {
+  const naver = findOverlappingNaverReservationEntries_(
+    ensureNaverReservationSchema_(), spaceType, date, startTime, endTime
+  ).length > 0;
+  const web = findObjectsByColumnValue_(
+    getOrCreateSheet_(SHEET_NAMES.RESERVATION_REQUESTS, HEADERS.reservationRequests),
+    HEADERS.reservationRequests, 'date', date
+  ).some(function(row) {
+    return blockingReservationRequestStatus_(row.status) &&
+      roomResourcesConflict_(row.spaceType, spaceType) &&
+      timeRangesOverlap_(row.startTime, row.endTime, startTime, endTime);
+  });
+  if (naver || web) {
+    throw new Error("그 시간에 예약이 있습니다. 예약 목록에서 그 예약을 선택해 '일지 대리 제출'을 눌러 주세요.");
+  }
+}
+
+// 직원이 직접 등록한 기록만 보여 준다(QR 체크인·예약 일지는 나오지 않음).
+function handleAdminListStaffEntries_(payload) {
+  const month = str_(payload.month);
+  if (!isValidMonthKey_(month)) throw new Error('조회할 월을 확인해 주세요.');
+  const entries = summarizeEventVisits_(
+    getRowsAsObjectsForMonth_(SHEET_NAMES.VISIT_LOGS, HEADERS.visitLogs, 'date', month)
+  );
+  [SHEET_NAMES.CAREER_LOGS, SHEET_NAMES.CONNECT_LOGS].forEach(function(sheetName) {
+    getRowsAsObjectsForMonth_(sheetName, HEADERS.roomLogs, 'date', month).forEach(function(row) {
+      if (str_(row.dedupeStatus) !== STAFF_MANUAL_ROOM_LOG) return;
+      entries.push({
+        id: 'room:' + str_(row.logId).replace(/^manual-/, ''),
+        kind: '공간일지',
+        title: getReservationSpaceLabel_(str_(row.spaceType)) + ' ' + normalizeSheetTime_(row.startTime) + '~' +
+          normalizeSheetTime_(row.endTime) + ' · ' + str_(row.name, '비회원') + ' · ' + str_(row.purpose),
+        date: normalizeSheetDate_(row.date),
+        headcount: safePositiveInteger_(row.headcount, 1),
+        createdAt: normalizeDashboardDateTime_(row.createdAt, normalizeSheetDate_(row.date))
+      });
+    });
+  });
+  entries.sort(function(left, right) {
+    return right.date.localeCompare(left.date) || right.createdAt.localeCompare(left.createdAt);
+  });
+  return { ok: true, entries: entries };
+}
+
+function handleAdminDeleteStaffEntry_(payload) {
+  const parts = str_(payload.id).split(':');
+  const id = assertStaffEntryId_(parts[1]);
+  return withScriptLock_(function() {
+    let deleted = [];
+    if (parts[0] === 'event') {
+      deleted = deleteLogRowsById_(SHEET_NAMES.VISIT_LOGS, HEADERS.visitLogs, function(logId) {
+        return eventVisitBatchId_(logId) === id;
+      });
+    } else if (parts[0] === 'room') {
+      [SHEET_NAMES.CAREER_LOGS, SHEET_NAMES.CONNECT_LOGS].forEach(function(sheetName) {
+        deleted = deleted.concat(deleteLogRowsById_(sheetName, HEADERS.roomLogs, function(logId) {
+          return logId === 'manual-' + id;
+        }));
+      });
+      deleteLogRowsById_(SHEET_NAMES.VISIT_LOGS, HEADERS.visitLogs, function(logId) {
+        return logId === 'manual-visit-' + id;
+      });
+      if (deleted.length > 0) markOperationCalendarMonthPending_(deleted[0]);
+    } else {
+      throw new Error('삭제할 기록을 확인해 주세요.');
+    }
+    if (deleted.length > 0) clearStaffEntryCaches_(deleted[0]);
+    return { ok: true, deleted: deleted.length };
+  });
+}
+
+// 조건에 맞는 logId의 줄을 아래에서부터 지우고, 지운 줄의 날짜를 돌려준다.
+function deleteLogRowsById_(sheetName, headers, matches) {
+  const sheet = getOrCreateSheet_(sheetName, headers);
+  if (sheet.getLastRow() < 2) return [];
+  const dateIndex = headers.indexOf('date');
+  const dates = [];
+  const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, dateIndex + 1).getValues();
+  let end = -1;
+  for (let index = values.length - 1; index >= -1; index -= 1) {
+    const hit = index >= 0 && matches(str_(values[index][0]));
+    if (hit) {
+      if (end < 0) end = index;
+      dates.push(normalizeSheetDate_(values[index][dateIndex]));
+    } else if (end >= 0) {
+      sheet.deleteRows(index + 3, end - index);
+      end = -1;
+    }
+  }
+  return dates;
+}
+
 const PERFORMANCE_MAX_RANGE_DAYS = 366;
 
 function resolvePerformanceRange_(payload) {
@@ -708,7 +1080,8 @@ function handleAdminMonthlyPerformance_(payload) {
       performancePersonKey_(row.userId, 'visit:' + str_(row.logId)),
       row.gender,
       performanceAgeForDate_(row.userId, row.age, row.date, memberBirthDates),
-      totalUniqueKeys
+      totalUniqueKeys,
+      isEventVisitRow_(row) // 직원이 등록한 행사 인원은 나이와 상관없이 모두 센다.
     );
   });
 
@@ -862,8 +1235,8 @@ function getPerformanceDay_(category, date) {
   return category.daily[date];
 }
 
-function addPerformancePerson_(category, date, personKey, gender, age, totalUniqueKeys) {
-  if (!isPerformanceAgeIncluded_(category, age)) return;
+function addPerformancePerson_(category, date, personKey, gender, age, totalUniqueKeys, countAllAges) {
+  if (!countAllAges && !isPerformanceAgeIncluded_(category, age)) return;
   const day = getPerformanceDay_(category, date);
   const bucket = performanceBucket_(gender, age);
   day[bucket] += 1;
@@ -894,7 +1267,9 @@ function addPerformanceRoomLog_(category, row, totalUniqueKeys, memberBirthDates
     addPerformancePerson_(category, date, personKey, person.gender, person.age, totalUniqueKeys);
   });
 
-  if (category.includeAllAges && people.length < headcount) {
+  // 직원이 '성별·나이 모름'으로 넣은 인원은 커리어존에서도 미상으로 센다.
+  const countMissing = category.includeAllAges || str_(row.dedupeStatus) === STAFF_MANUAL_ROOM_LOG;
+  if (countMissing && people.length < headcount) {
     const day = getPerformanceDay_(category, date);
     const missingCount = headcount - people.length;
     day.unknown += missingCount;
@@ -1111,11 +1486,33 @@ function appendStaffEventsFromSheet_(target, sheetName, headers, category, categ
   const values = sheet.getRange(startRow, 1, rowCount, headers.length).getValues();
   const index = {};
   headers.forEach(function(header, column) { index[header] = column; });
+  const eventBatches = {};
 
   values.forEach(function(row, offset) {
     const storedLogId = str_(row[index.logId]);
     const date = normalizeSheetDate_(row[index.date]);
     if (!storedLogId && !date) return;
+    // 행사 명단은 사람마다 알리지 않고 행사 한 건으로 묶는다.
+    const eventBatchId = category === 'visit' ? eventVisitBatchId_(storedLogId) : '';
+    if (eventBatchId) {
+      if (eventBatches[eventBatchId]) return;
+      eventBatches[eventBatchId] = true;
+      target.push({
+        id: 'visit:event-' + eventBatchId,
+        category: category,
+        categoryLabel: categoryLabel,
+        notificationEligible: false,
+        origin: 'admin',
+        name: str_(row[index.source]).slice(EVENT_VISIT_SOURCE_PREFIX.length),
+        date: date,
+        startTime: '',
+        endTime: '',
+        purpose: '행사 방문 등록',
+        headcount: 1,
+        occurredAt: normalizeDashboardDateTime_(row[index.createdAt], date)
+      });
+      return;
+    }
     const logId = str_(storedLogId, sheetName + ':' + String(startRow + offset));
     const createdAt = normalizeDashboardDateTime_(row[index.createdAt], date);
     const name = str_(row[index.name], category === 'visit' ? '방문자' : '이용자');
@@ -1789,6 +2186,15 @@ function handleSubmitSpaceReservationRequest_(payload) {
 
   if (!isValidReservationDate_(date)) throw new Error('예약 날짜를 확인해 주세요.');
   if (!startTime || !endTime || endTime <= startTime) throw new Error('예약 시간을 확인해 주세요.');
+  // 웹 예약은 현장 예약이라 당일만 받는다.
+  if (date !== today_()) throw new Error('웹 예약은 당일만 신청할 수 있습니다. 화면을 새로 열어 주세요.');
+  const hours = reservationHoursForDate_(spaceType, date);
+  if (!hours) throw new Error('오늘은 예약을 받지 않는 날입니다.');
+  if (startTime < hours.start || endTime > hours.end) {
+    throw new Error(getReservationSpaceLabel_(spaceType) + ' 예약은 이 날짜에 ' + hours.start + '~' + hours.end + ' 사이에만 할 수 있습니다.');
+  }
+  // 시작 시간까지 승인되지 않은 신청은 자동 취소되므로, 이미 지난 시작 시간은 받지 않는다.
+  if (startTime <= nowTime_()) throw new Error('이미 지난 시작 시간입니다. 시간을 다시 선택해 주세요.');
   if (!purpose) throw new Error('이용 목적을 입력해 주세요.');
   if (purpose.length > 200) throw new Error('이용 목적은 200자 이내로 입력해 주세요.');
   if (!Number.isInteger(headcount) || headcount < 1 || headcount > maxHeadcount) {
@@ -4109,6 +4515,24 @@ function isValidReservationDate_(value) {
     parsed.getUTCDate() === day;
 }
 
+// 웹 예약을 받지 않는 공휴일. 일·월요일은 늘 닫으므로 화~토에 걸리는 날만 있으면 된다.
+// 해마다 새 연도를 추가하고, 이용자 웹(js/main.js)의 BOOKING_CLOSED_DATES도 똑같이 고친다.
+const RESERVATION_CLOSED_DATES = [
+    '2027-01-01', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09',
+    '2027-05-01', '2027-05-05', '2027-05-13', '2027-07-17',
+    '2027-09-14', '2027-09-15', '2027-09-16', '2027-10-09', '2027-12-25'
+];
+
+// 새 웹 예약 신청을 받는 시간. 닫는 날은 null이다. 이용자 웹의 bookingHoursForDate와 같은 규칙이어야 한다.
+function reservationHoursForDate_(spaceType, date) {
+  const parts = str_(date).split('-').map(Number);
+  const weekday = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2])).getUTCDay();
+  if (weekday <= 1 || RESERVATION_CLOSED_DATES.indexOf(date) !== -1) return null;
+  const isWinter2027 = date >= '2027-01-01' && date <= '2027-02-28';
+  if (weekday === 6 || isWinter2027) return { start: '09:00', end: '18:00' };
+  return { start: spaceType === 'connectRoom' ? '18:00' : '13:00', end: '21:00' };
+}
+
 function staffCalendarReservationRequestStatus_(status) {
   const value = str_(status);
   return visibleReservationRequestStatus_(value) || value === '취소' || value === '반려' || value === '노쇼';
@@ -4497,6 +4921,10 @@ function dateOnly_(value) {
 
 function today_() {
   return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+}
+
+function nowTime_() {
+  return Utilities.formatDate(new Date(), TZ, 'HH:mm');
 }
 
 function nowText_() {
