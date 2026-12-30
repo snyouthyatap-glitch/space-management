@@ -1763,75 +1763,6 @@ body::after {
     color: #fff;
 }
 
-.booking-month-nav {
-    display: grid;
-    grid-template-columns: 44px 1fr 44px;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 10px;
-}
-
-.booking-month-nav strong {
-    text-align: center;
-    font-size: 1.05rem;
-}
-
-.calendar-nav-btn {
-    width: 44px;
-    height: 44px;
-    border: 1px solid #d9d1cc;
-    border-radius: 8px;
-    background: #fff;
-    color: var(--text-color);
-    font-size: 1.45rem;
-    line-height: 1;
-}
-
-.calendar-weekdays,
-.booking-calendar-grid {
-    display: grid;
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-    gap: 6px;
-}
-
-.calendar-weekdays {
-    margin-bottom: 6px;
-    color: var(--gray-text);
-    font-size: 0.82rem;
-    font-weight: 800;
-    text-align: center;
-}
-
-.calendar-day,
-.calendar-day-empty {
-    min-height: 46px;
-}
-
-.calendar-day {
-    border: 1px solid #d9d1cc;
-    border-radius: 8px;
-    background: #fff;
-    color: var(--text-color);
-    font-weight: 800;
-}
-
-.calendar-day.today {
-    border-color: var(--primary-main);
-    color: var(--primary-dark);
-}
-
-.calendar-day.selected,
-.calendar-day:focus-visible {
-    border-color: var(--brand-green);
-    background: var(--brand-green-light);
-    color: var(--brand-green-dark);
-}
-
-.calendar-day:disabled {
-    cursor: not-allowed;
-    opacity: 0.38;
-}
-
 .time-grid-legend {
     display: flex;
     flex-wrap: wrap;
@@ -2267,16 +2198,6 @@ textarea {
         min-height: 42px;
     }
 
-    .booking-calendar-grid,
-    .calendar-weekdays {
-        gap: 5px;
-    }
-
-    .calendar-day,
-    .calendar-day-empty {
-        min-height: 44px;
-    }
-
     .booking-time-grid {
         grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 7px;
@@ -2428,7 +2349,6 @@ p,
 /* 바뀌는 숫자(시간·건수·날짜)는 자리 폭을 고정해 흔들리지 않게 */
 .reservation-time,
 .reservation-count,
-.calendar-day,
 .booking-time-grid button,
 #todayLabel {
     font-variant-numeric: tabular-nums;

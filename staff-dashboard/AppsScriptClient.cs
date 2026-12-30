@@ -290,6 +290,110 @@ internal sealed class AppsScriptClient
             response => response.Ok,
             response => response.Error);
 
+    // 주소(GET) 길이 한도 때문에 명단을 나눠 보낸다. 서버는 묶음번호·순번으로 중복 저장을 막는다.
+    public const int EventVisitChunkSize = 25;
+
+    // preview면 저장하지 않고 추가될 인원과 빠질 사람만 계산한다.
+    public async Task<EventVisitResult> AddEventVisitsAsync(
+        DashboardSettings settings,
+        string password,
+        string date,
+        string batchId,
+        string title,
+        IReadOnlyList<RosterPerson> people,
+        bool preview,
+        Action<int>? progress,
+        CancellationToken cancellationToken)
+    {
+        var total = new EventVisitResult { Ok = true };
+        for (var offset = 0; offset < people.Count; offset += EventVisitChunkSize)
+        {
+            var start = offset;
+            var chunk = people.Skip(start).Take(EventVisitChunkSize).Select(person =>
+            {
+                var birth = person.AgeOrBirth.Contains('-') ? person.AgeOrBirth : "";
+                return new
+                {
+                    n = person.Name,
+                    g = person.Gender,
+                    a = birth.Length == 0 && int.TryParse(person.AgeOrBirth, out var age) ? age : 0,
+                    b = birth,
+                    p = person.Phone
+                };
+            }).ToList();
+            var result = await ExecuteAdminActionAsync<EventVisitResult>(
+                settings,
+                password,
+                "adminAddEventVisits",
+                session => new { adminSession = session, date, batchId, title, offset = start, people = chunk, preview },
+                cancellationToken,
+                response => response.Ok,
+                response => response.Error);
+            total.Added += result.Added;
+            total.Linked += result.Linked;
+            total.Skipped.AddRange(result.Skipped);
+            if (start == 0) total.SameDayEvents = result.SameDayEvents;
+            progress?.Invoke(Math.Min(people.Count, start + chunk.Count));
+        }
+        return total;
+    }
+
+    public Task<RoomLogResult> AddRoomLogAsync(
+        DashboardSettings settings,
+        string password,
+        RoomLogRequest request,
+        CancellationToken cancellationToken) =>
+        ExecuteAdminActionAsync<RoomLogResult>(
+            settings,
+            password,
+            "adminAddRoomLog",
+            session => new
+            {
+                adminSession = session,
+                requestId = Guid.NewGuid().ToString("N"),
+                date = request.Date,
+                spaceType = request.SpaceType,
+                startTime = request.StartTime,
+                endTime = request.EndTime,
+                purpose = request.Purpose,
+                memberId = request.MemberId,
+                guest = request.Guest,
+                companions = request.Companions,
+                unknownCount = request.UnknownCount,
+                addVisit = request.AddVisit
+            },
+            cancellationToken,
+            response => response.Ok,
+            response => response.Error);
+
+    public async Task<List<StaffEntry>> ListStaffEntriesAsync(
+        DashboardSettings settings,
+        string password,
+        string month,
+        CancellationToken cancellationToken) =>
+        (await ExecuteAdminActionAsync<StaffEntryList>(
+            settings,
+            password,
+            "adminListStaffEntries",
+            session => new { adminSession = session, month },
+            cancellationToken,
+            response => response.Ok,
+            response => response.Error)).Entries;
+
+    public Task<StaffEntryDeleteResult> DeleteStaffEntryAsync(
+        DashboardSettings settings,
+        string password,
+        string id,
+        CancellationToken cancellationToken) =>
+        ExecuteAdminActionAsync<StaffEntryDeleteResult>(
+            settings,
+            password,
+            "adminDeleteStaffEntry",
+            session => new { adminSession = session, id },
+            cancellationToken,
+            response => response.Ok,
+            response => response.Error);
+
     public void ResetSession() => _sessionToken = "";
 
     private static string StripKnownEntryPrefix(string id)

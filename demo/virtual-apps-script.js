@@ -137,6 +137,7 @@ class VirtualSheet {
     return this.__proxy;
   }
   deleteRow(row) { this.rows.splice(row - 1, 1); this.spreadsheet.changed = true; return this.__proxy; }
+  deleteRows(row, count) { this.rows.splice(row - 1, count); this.spreadsheet.changed = true; return this.__proxy; }
   clear() { this.rows = []; this.formulas = {}; this.spreadsheet.changed = true; return this.__proxy; }
   clearContents() { return this.clear(); }
   copyTo(spreadsheet) {

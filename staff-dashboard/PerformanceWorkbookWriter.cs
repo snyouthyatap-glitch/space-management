@@ -122,7 +122,8 @@ internal static class PerformanceWorkbookWriter
             var row = rows[index];
             sheetRows.Add(new()
             {
-                Number(index + 1), Text(row.Date), Text(row.Gender), Number(row.Age)
+                // 행사 인원처럼 나이를 모르면 0 대신 빈칸으로 둔다.
+                Number(index + 1), Text(row.Date), Text(row.Gender), row.Age > 0 ? Number(row.Age) : Text("")
             });
         }
         return new SheetData("방문일지 간소화", sheetRows, new double[] { 9, 14, 12, 10 });

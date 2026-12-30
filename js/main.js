@@ -6,9 +6,14 @@ const PENDING_PRINTER_SUBMISSION_KEY = "space-management-pending-printer-submiss
 const SCRIPT_REQUEST_TIMEOUT_MS = 25000;
 const FACILITY_MIN_AGE = 19;
 const FACILITY_MAX_AGE = 39;
-const BOOKING_SLOT_START_HOUR = 9;
-const BOOKING_SLOT_END_HOUR = 21;
 const BOOKING_SLOT_MINUTES = 30;
+// 웹 예약을 받지 않는 공휴일. 일·월요일은 늘 닫으므로 화~토에 걸리는 날만 있으면 된다.
+// 해마다 새 연도를 추가하고, 서버(APPS_SCRIPT_READY.gs)의 RESERVATION_CLOSED_DATES도 똑같이 고친다.
+const BOOKING_CLOSED_DATES = [
+    "2027-01-01", "2027-02-06", "2027-02-07", "2027-02-08", "2027-02-09",
+    "2027-05-01", "2027-05-05", "2027-05-13", "2027-07-17",
+    "2027-09-14", "2027-09-15", "2027-09-16", "2027-10-09", "2027-12-25"
+];
 const BOOKING_SPACE_CONFIG = {
     careerZone: {
         label: "커리어존",
@@ -40,7 +45,6 @@ const state = {
     booking: {
         activeSpace: "",
         activePlaceId: "",
-        visibleMonth: todayString().slice(0, 7),
         selectedDate: todayString(),
         selectedSlots: [],
         pendingStartSlot: "",
@@ -267,36 +271,6 @@ function normalizeTodayReservation(reservation) {
         headcount: Number(reservation.headcount || reservation.people || reservation.count || 1),
         submitted: Boolean(reservation.submitted || reservation.usageSubmitted)
     };
-}
-
-function parseDateString(dateStr) {
-    const [year, month, day] = String(dateStr || "").split("-").map(Number);
-    return new Date(year, month - 1, day || 1);
-}
-
-function formatDateString(date) {
-    return [
-        date.getFullYear(),
-        String(date.getMonth() + 1).padStart(2, "0"),
-        String(date.getDate()).padStart(2, "0")
-    ].join("-");
-}
-
-function addDays(dateStr, days) {
-    const date = parseDateString(dateStr);
-    date.setDate(date.getDate() + days);
-    return formatDateString(date);
-}
-
-function addMonths(monthStr, amount) {
-    const [year, month] = String(monthStr || todayString().slice(0, 7)).split("-").map(Number);
-    const date = new Date(year, month - 1 + amount, 1);
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-}
-
-function monthDisplayLabel(monthStr) {
-    const [year, month] = String(monthStr).split("-").map(Number);
-    return `${year}년 ${month}월`;
 }
 
 function birthDateToAge(birthDate) {
@@ -755,7 +729,6 @@ function resetToChoice() {
     state.autoSelectedReservationId = "";
     state.booking.activeSpace = "";
     state.booking.activePlaceId = "";
-    state.booking.visibleMonth = todayString().slice(0, 7);
     state.booking.selectedDate = todayString();
     resetBookingSelection();
     document.getElementById("entryForm")?.reset();
@@ -1072,6 +1045,7 @@ function updateReservationSubmitState() {
 }
 
 function setupReservationSubmitClock() {
+    window.setInterval(refreshBookingClock, 60000);
     window.setInterval(() => {
         if (state.currentMode !== "facility" || state.todayReservations.length === 0) return;
         renderTodayReservations(state.todayReservations);
@@ -1184,7 +1158,7 @@ function resetBookingForm() {
 }
 
 function showBookingView(viewName) {
-    ["spaceMenuView", "bookingCalendarView", "bookingTimeView"].forEach((id) => {
+    ["spaceMenuView", "bookingTimeView"].forEach((id) => {
         document.getElementById(id)?.classList.toggle("hidden", id !== viewName);
     });
     const bookingActive = viewName !== "spaceMenuView";
@@ -1229,22 +1203,12 @@ function showPrinterOnlyView() {
     usageCard?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-function openBookingCalendar(spaceType) {
-    if (!BOOKING_SPACE_CONFIG[spaceType]) return;
-    state.booking.activeSpace = spaceType;
-    state.booking.activePlaceId = getBookingPlace(spaceType).id;
-    state.booking.visibleMonth = state.booking.selectedDate.slice(0, 7);
-    resetBookingSelection();
-    renderBookingCalendar();
-    showBookingView("bookingCalendarView");
-}
-
+// 웹 예약은 현장 예약이라 당일만 받는다. 서버도 오늘 날짜만 받는다.
 function openTodayBooking(spaceType) {
     if (!BOOKING_SPACE_CONFIG[spaceType]) return;
     state.booking.activeSpace = spaceType;
     state.booking.activePlaceId = getBookingPlace(spaceType).id;
     state.booking.selectedDate = todayString();
-    state.booking.visibleMonth = state.booking.selectedDate.slice(0, 7);
     resetBookingSelection();
     renderBookingTime();
     showBookingView("bookingTimeView");
@@ -1260,63 +1224,42 @@ function openBookingMenu() {
     showBookingView("spaceMenuView");
 }
 
-function changeBookingMonth(amount) {
-    state.booking.visibleMonth = addMonths(state.booking.visibleMonth, amount);
-    renderBookingCalendar();
+// 서버(APPS_SCRIPT_READY.gs)의 reservationHoursForDate_와 같은 규칙이어야 한다.
+function bookingHoursForDate(placeId, dateStr) {
+    const [year, month, day] = String(dateStr).split("-").map(Number);
+    const weekday = new Date(year, month - 1, day).getDay();
+    if (weekday <= 1 || BOOKING_CLOSED_DATES.includes(dateStr)) return null;
+    const isWinter2027 = dateStr >= "2027-01-01" && dateStr <= "2027-02-28";
+    if (weekday === 6 || isWinter2027) return { start: 9, end: 18 };
+    return { start: placeId === "connectRoom" ? 18 : 13, end: 21 };
 }
 
-function renderBookingCalendar() {
-    const grid = document.getElementById("bookingCalendarGrid");
-    const title = document.getElementById("bookingCalendarTitle");
-    const monthLabel = document.getElementById("bookingMonthLabel");
-    if (!grid) return;
-
-    const config = getBookingConfig();
-    if (title) title.textContent = `${config.label} 날짜 선택`;
-    if (monthLabel) monthLabel.textContent = monthDisplayLabel(state.booking.visibleMonth);
-
-    const [year, month] = state.booking.visibleMonth.split("-").map(Number);
-    const firstDay = new Date(year, month - 1, 1);
-    const startOffset = firstDay.getDay();
-    const daysInMonth = new Date(year, month, 0).getDate();
-    const today = todayString();
-
-    grid.replaceChildren();
-    for (let index = 0; index < startOffset; index += 1) {
-        const empty = document.createElement("span");
-        empty.className = "calendar-day-empty";
-        grid.append(empty);
-    }
-
-    for (let day = 1; day <= daysInMonth; day += 1) {
-        const dateStr = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "calendar-day";
-        button.textContent = String(day);
-        button.classList.toggle("today", dateStr === today);
-        button.classList.toggle("selected", dateStr === state.booking.selectedDate);
-        button.disabled = dateStr < today;
-        button.addEventListener("click", () => openBookingTime(dateStr));
-        grid.append(button);
-    }
-}
-
-function openBookingTime(dateStr) {
-    state.booking.selectedDate = dateStr;
-    resetBookingSelection();
+// 예약 화면을 켜 둔 사이 지나간 시간을 목록과 선택에서 뺀다.
+function refreshBookingClock() {
+    const view = document.getElementById("bookingTimeView");
+    if (state.currentMode !== "facility" || !view || view.classList.contains("hidden")) return;
+    const startSlot = [...state.booking.selectedSlots].sort()[0];
+    if (startSlot && isPastStartTime(state.booking.selectedDate, startSlot)) resetBookingSelection();
     renderBookingTime();
-    showBookingView("bookingTimeView");
-    void refreshBookingAvailability();
 }
 
 function createTimeSlots() {
     const slots = [];
-    for (let hour = BOOKING_SLOT_START_HOUR; hour < BOOKING_SLOT_END_HOUR; hour += 1) {
+    const hours = bookingHoursForDate(getBookingPlace().id, state.booking.selectedDate);
+    if (!hours) return slots;
+    const { start, end } = hours;
+    for (let hour = start; hour < end; hour += 1) {
         slots.push(`${String(hour).padStart(2, "0")}:00`);
         slots.push(`${String(hour).padStart(2, "0")}:${String(BOOKING_SLOT_MINUTES).padStart(2, "0")}`);
     }
-    return slots;
+    return slots.filter((slot) => !isPastStartTime(state.booking.selectedDate, slot));
+}
+
+// 서버는 시작 시간까지 승인되지 않은 신청을 자동 취소하므로, 이미 지난 시작 시간은 받지 않는다.
+function isPastStartTime(dateStr, time) {
+    const now = getSeoulNow();
+    if (dateStr !== now.date) return dateStr < now.date;
+    return timeToMinutes(time) <= now.minutes;
 }
 
 function timeToMinutes(time) {
@@ -1324,10 +1267,10 @@ function timeToMinutes(time) {
     return hour * 60 + minute;
 }
 
-// 화면에 보이는 시각. 마지막 시각(21:00)은 종료 시간으로만 고를 수 있다.
+// 화면에 보이는 시각. 마지막 시각(운영 종료)은 종료 시간으로만 고를 수 있다.
 function createTimeMarks() {
     const slots = createTimeSlots();
-    return [...slots, slotEndTime(slots[slots.length - 1])];
+    return slots.length ? [...slots, slotEndTime(slots[slots.length - 1])] : [];
 }
 
 function bookingEndMark() {
@@ -1394,27 +1337,7 @@ function matchesBookingPlace(reservation, spaceType, placeId = state.booking.act
 function createDemoBookingReservations() {
     const today = todayString();
     return [
-        ...createDemoReservations().map((item) => ({ ...item, date: today })),
-        {
-            id: "demo-booking-career-2",
-            demo: true,
-            date: addDays(today, 1),
-            placeName: "커리어존 Room2",
-            startTime: "10:30",
-            endTime: "12:00",
-            purpose: "취업 준비",
-            headcount: 1
-        },
-        {
-            id: "demo-booking-connect-2",
-            demo: true,
-            date: addDays(today, 2),
-            placeName: "커넥트룸",
-            startTime: "13:00",
-            endTime: "15:00",
-            purpose: "스터디 모임",
-            headcount: 5
-        }
+        ...createDemoReservations().map((item) => ({ ...item, date: today }))
     ];
 }
 
@@ -1623,6 +1546,8 @@ function updateBookingSubmitState() {
 }
 
 function bookingSelectionMessage(rangeText) {
+    if (!bookingHoursForDate(getBookingPlace().id, state.booking.selectedDate)) return "오늘은 예약을 받지 않는 날입니다.";
+    if (!createTimeSlots().length) return "오늘 예약할 수 있는 시간이 끝났습니다.";
     if (state.booking.availability.loading) return "예약 현황을 불러오는 중입니다.";
     if (state.booking.availability.error) return state.booking.availability.error;
     if (rangeText) return `선택 시간 ${rangeText}`;
@@ -1699,7 +1624,11 @@ function renderBookingTime() {
     if (title) {
         title.textContent = place.id === "connectRoom" ? `${config.label} 예약` : `${config.label} ${place.label} 예약`;
     }
-    if (dateLabel) dateLabel.textContent = formatDisplayDate(state.booking.selectedDate);
+    if (dateLabel) {
+        const hours = bookingHoursForDate(place.id, state.booking.selectedDate);
+        const hoursText = hours ? `운영시간 ${String(hours.start).padStart(2, "0")}:00~${hours.end}:00` : "예약을 받지 않는 날";
+        dateLabel.textContent = `${formatDisplayDate(state.booking.selectedDate)} · ${hoursText}`;
+    }
     const headcountInput = document.getElementById("bookingHeadcount");
     if (headcountInput) {
         headcountInput.max = String(place.maxHeadcount);
@@ -1770,6 +1699,10 @@ async function submitBookingRequest() {
         throw new Error("동반 이용자의 성별과 나이를 모두 입력해 주세요.");
     }
     const slots = [...state.booking.selectedSlots].sort();
+    if (isPastStartTime(state.booking.selectedDate, slots[0])) {
+        resetBookingSelection();
+        throw new Error("이미 지난 시작 시간입니다. 시간을 다시 선택해 주세요.");
+    }
     const currentReservations = getBookingReservations(state.booking.activeSpace, state.booking.selectedDate);
     const currentReservedSlots = getBookingReservedSlots(state.booking.activeSpace, state.booking.selectedDate);
     if (slots.some((slot) => isBookingSlotUnavailable(slot, currentReservations, currentReservedSlots))) {
@@ -2003,15 +1936,7 @@ function setupListeners() {
     document.querySelectorAll("[data-booking-space]").forEach((button) => {
         button.addEventListener("click", () => openTodayBooking(button.dataset.bookingSpace));
     });
-    document.getElementById("bookingCalendarBackBtn")?.addEventListener("click", openBookingMenu);
     document.getElementById("bookingSpaceBackBtn")?.addEventListener("click", openBookingMenu);
-    document.getElementById("bookingTimeBackBtn")?.addEventListener("click", () => {
-        resetBookingSelection();
-        renderBookingCalendar();
-        showBookingView("bookingCalendarView");
-    });
-    document.getElementById("bookingPrevMonthBtn")?.addEventListener("click", () => changeBookingMonth(-1));
-    document.getElementById("bookingNextMonthBtn")?.addEventListener("click", () => changeBookingMonth(1));
     document.getElementById("bookingHeadcount")?.addEventListener("input", () => {
         const input = document.getElementById("bookingHeadcount");
         const place = getBookingPlace();

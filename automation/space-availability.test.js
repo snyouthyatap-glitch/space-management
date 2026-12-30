@@ -7,7 +7,12 @@ function setup() {
   const { context, constants } = createVirtualAppsScript();
   const { SHEET_NAMES, HEADERS } = constants;
   context.ensureDataSheetSchemas_();
-  const date = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(new Date(Date.now() + 3 * 86400000));
+  // 공휴일이 아닌 가까운 토요일(늘 09:00~18:00)로 고정해, 언제 돌려도 운영시간에 걸리지 않게 한다.
+  const format = (value) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(value);
+  const date = Array.from({ length: 30 }, (_, index) => format(new Date(Date.now() + (index + 3) * 86400000)))
+    .find((value) => new Date(`${value}T00:00:00Z`).getUTCDay() === 6 && context.reservationHoursForDate_("connectRoom", value));
+  context.today_ = () => date; // 웹 예약은 당일만 받으므로 그날 아침으로 맞춘다.
+  context.nowTime_ = () => "08:00";
   context.appendObjectRow_(SHEET_NAMES.MEMBERS, HEADERS.members, {
     memberId: "m-1", name: "가짜회원", gender: "여성", birthDate: "1998-03-02", phone: "01000001111",
     phoneLastDigits: "1111", status: "approved", role: "user", privacyConsent: true,

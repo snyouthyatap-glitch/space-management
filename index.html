@@ -9,7 +9,7 @@
     <meta property="og:description" content="QR 기반 방문 확인과 시설 이용 기록 페이지">
     <meta property="og:type" content="website">
     <meta name="description" content="청년이봄 야탑 QR 방문 확인과 시설 이용 기록 페이지">
-    <link rel="stylesheet" href="css/style.css?v=20261224-booking-end">
+    <link rel="stylesheet" href="css/style.css?v=20261230-booking-hours">
 </head>
 
 <body>
@@ -314,25 +314,6 @@
                     </div>
                 </div>
 
-                <div id="bookingCalendarView" class="space-booking-view hidden">
-                    <button type="button" id="bookingCalendarBackBtn" class="btn btn-outline booking-main-back">메인으로 돌아가기</button>
-                    <div class="booking-topbar">
-                        <div>
-                            <span class="eyebrow">SELECT DATE</span>
-                            <h3 id="bookingCalendarTitle">예약 날짜 선택</h3>
-                        </div>
-                    </div>
-                    <div class="booking-month-nav">
-                        <button type="button" id="bookingPrevMonthBtn" class="calendar-nav-btn" aria-label="이전 달">‹</button>
-                        <strong id="bookingMonthLabel"></strong>
-                        <button type="button" id="bookingNextMonthBtn" class="calendar-nav-btn" aria-label="다음 달">›</button>
-                    </div>
-                    <div class="calendar-weekdays" aria-hidden="true">
-                        <span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span>
-                    </div>
-                    <div id="bookingCalendarGrid" class="booking-calendar-grid"></div>
-                </div>
-
                 <div id="bookingTimeView" class="space-booking-view hidden">
                     <button type="button" id="bookingSpaceBackBtn" class="btn btn-outline booking-main-back">메인으로 돌아가기</button>
                     <div class="booking-topbar">
@@ -341,7 +322,6 @@
                             <h3 id="bookingTimeTitle">예약 시간 선택</h3>
                             <p id="bookingTimeDate" class="section-description compact"></p>
                         </div>
-                        <button type="button" id="bookingTimeBackBtn" class="btn-chip">다른 날짜 예약</button>
                     </div>
                     <div id="bookingPlaceSelector" class="booking-place-selector hidden" aria-label="커리어존 방 선택"></div>
                     <div class="time-grid-legend">
@@ -380,7 +360,7 @@
 
     </div>
 
-    <script type="module" src="js/main.js?v=20261224-booking-end"></script>
+    <script type="module" src="js/main.js?v=20261230-booking-hours"></script>
 </body>
 
 </html>

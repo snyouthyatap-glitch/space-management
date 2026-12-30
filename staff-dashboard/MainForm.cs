@@ -131,6 +131,22 @@ internal sealed class MainForm : Form
                     Close();
                     return;
                 }
+                if (_previewPath.Contains("|manual", StringComparison.Ordinal))
+                {
+                    // 직접 등록 창 미리보기 캡처: --preview=파일.png|manual0 (탭 번호 0~2)
+                    var separator = _previewPath.LastIndexOf('|');
+                    using var manualDialog = new ManualEntryForm(_client, _settings, IsVirtualSheet ? _password : "");
+                    manualDialog.Show(this);
+                    manualDialog.ShowSample(_previewPath[^1] - '0');
+                    await Task.Delay(2500);
+                    using var manualBitmap = new Bitmap(manualDialog.Width, manualDialog.Height);
+                    manualDialog.DrawToBitmap(manualBitmap, new Rectangle(0, 0, manualDialog.Width, manualDialog.Height));
+                    manualBitmap.Save(_previewPath[..separator]);
+                    manualDialog.Dispose();
+                    _allowClose = true;
+                    Close();
+                    return;
+                }
                 if (!string.IsNullOrWhiteSpace(_previewPath))
                 {
                     await Task.Delay(600);
@@ -269,6 +285,7 @@ internal sealed class MainForm : Form
         actions.Controls.Add(_naverPendingButton);
         ConfigureMissingUsageLogButton();
         actions.Controls.Add(_missingUsageLogButton);
+        actions.Controls.Add(CreateHeaderButton("직접 등록", async (_, _) => await ShowManualEntryDialogAsync()));
         actions.Controls.Add(CreateHeaderButton("새로고침", async (_, _) => await RefreshAllAsync()));
         ConfigureMoreActionsButton();
         actions.Controls.Add(_moreActionsButton);
@@ -2397,6 +2414,16 @@ internal sealed class MainForm : Form
             Cursor = Cursors.Default;
             _pollTimer.Start();
         }
+    }
+
+    // 행사 방문 명단과 공간일지를 직접 넣는다. 저장한 것이 있으면 방문 수와 목록을 바로 새로 고친다.
+    private async Task ShowManualEntryDialogAsync()
+    {
+        using var dialog = new ManualEntryForm(_client, _settings, _password);
+        dialog.ShowDialog(this);
+        if (!dialog.Changed) return;
+        for (var wait = 0; _refreshing && wait < 60; wait++) await Task.Delay(500);
+        await RefreshDashboardAsync();
     }
 
     private async Task RefreshAllAsync()

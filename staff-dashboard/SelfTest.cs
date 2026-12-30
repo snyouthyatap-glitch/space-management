@@ -37,6 +37,8 @@ internal static class SelfTest
         TestMergeDailyRows();
         TestPerformanceRangeRequestAsync().GetAwaiter().GetResult();
         TestPerformanceWorkbook();
+        TestRosterReader();
+        TestEventVisitChunksAsync().GetAwaiter().GetResult();
     }
 
     private static void TestOverdueUsageLogAlert()
@@ -974,6 +976,98 @@ internal static class SelfTest
             Total = firstDayMale20To24
         }];
 
+    private static void TestRosterReader()
+    {
+        static string Describe(RosterReadResult result) => string.Join(" / ",
+            result.People.Select(person => $"{person.Name},{person.Gender},{person.AgeOrBirth},{person.Phone}"));
+        static void Expect(string name, string actual, string expected)
+        {
+            if (actual != expected)
+                throw new InvalidOperationException($"행사 명단 읽기 테스트에 실패했습니다({name}): {actual}");
+        }
+
+        foreach (var (input, expected) in new[]
+                 {
+                     ("27", "27"), ("만 27세", "27"), ("1998.3.2", "1998-03-02"), ("1998. 3. 2.", "1998-03-02"),
+                     ("980302", "1998-03-02"), ("30215", "2003-02-15"), ("980302-2******", "1998-03-02"),
+                     ("1998년 3월 2일", "1998-03-02"), ("1998-03-02 00:00:00", "1998-03-02"), ("20대", ""), ("0", ""), ("1998-13-40", "")
+                 })
+            Expect(input, RosterReader.NormalizeAgeOrBirth(input), expected);
+        Expect("전화번호", RosterReader.NormalizePhone("1000001111"), "010-0000-1111");
+
+        // 제목 위의 안내 줄, 날짜 서식 칸, 불참·중복·합계 줄이 섞인 엑셀
+        var path = Path.Combine(Path.GetTempPath(), $"youth-spring-roster-{Guid.NewGuid():N}.xlsx");
+        const string main = "xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"";
+        try
+        {
+            using (var archive = System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                void Entry(string name, string xml)
+                {
+                    using var writer = new StreamWriter(archive.CreateEntry(name).Open(), new UTF8Encoding(false));
+                    writer.Write(xml);
+                }
+                static string Row(int number, params string[] cells) => $"<row r=\"{number}\">" + string.Concat(cells.Select((cell, index) =>
+                    cell.Length == 0 ? "" :
+                    cell[0] == '#' ? $"<c r=\"{(char)('A' + index)}{number}\" s=\"1\"><v>{cell[1..]}</v></c>" :
+                    cell.All(char.IsDigit) ? $"<c r=\"{(char)('A' + index)}{number}\"><v>{cell}</v></c>" :
+                    $"<c r=\"{(char)('A' + index)}{number}\" t=\"inlineStr\"><is><t>{cell}</t></is></c>")) + "</row>";
+                Entry("xl/workbook.xml", $"<workbook {main} xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"안내\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"명단\" sheetId=\"2\" r:id=\"rId2\"/></sheets></workbook>");
+                Entry("xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Target=\"worksheets/sheet2.xml\"/></Relationships>");
+                Entry("xl/styles.xml", $"<styleSheet {main}><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/></cellXfs></styleSheet>");
+                Entry("xl/worksheets/sheet1.xml", $"<worksheet {main}><sheetData>{Row(1, "월간 이벤트 안내")}</sheetData></worksheet>");
+                Entry("xl/worksheets/sheet2.xml", $"<worksheet {main}><sheetData>" +
+                    Row(1, "12월 월간 이벤트") +
+                    Row(3, "연번", "성 명", "성별", "생년월일", "연락처", "참석여부") +
+                    Row(4, "1", "김하늘", "여", "#35856", "1000001111", "O") +
+                    Row(5, "2", "이바다", "남", "30215", "010-0000-2222", "O") +
+                    Row(6, "3", "박불참", "남", "980302", "010-0000-3333", "불참") +
+                    Row(7, "4", "김하늘", "여", "", "010-0000-1111", "O") +
+                    Row(8, "5", "최가람") +
+                    Row(9, "", "합 계", "4") +
+                    "</sheetData></worksheet>");
+            }
+            var result = RosterReader.ReadFile(path);
+            Expect("엑셀", Describe(result), "김하늘,여성,1998-03-02,010-0000-1111 / 이바다,남성,2003-02-15,010-0000-2222 / 최가람,,,");
+            Expect("엑셀 제외", $"{result.AbsentCount},{result.DuplicateCount}", "1,1");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        Expect("제목 없는 붙여넣기", Describe(RosterReader.ParseClipboard("1\t김하늘\t여\t27\r\n2\t이바다\t남\t31\r\n")),
+            "김하늘,여성,27, / 이바다,남성,31,");
+        Expect("제목 있는 붙여넣기", Describe(RosterReader.ParseClipboard("이름\t나이\n김하늘\t27")), "김하늘,,27,");
+
+        var csvPath = Path.ChangeExtension(path, ".csv");
+        try
+        {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            File.WriteAllText(csvPath, "이름,성별,나이\r\n\"김,하늘\",여자,27\r\n", Encoding.GetEncoding(949));
+            Expect("CSV", Describe(RosterReader.ReadFile(csvPath)), "김,하늘,여성,27,");
+        }
+        finally
+        {
+            File.Delete(csvPath);
+        }
+    }
+
+    // 60명은 세 번에 나눠 보내고, 주소가 구글 한도(약 8KB)를 넘지 않아야 한다.
+    private static async Task TestEventVisitChunksAsync()
+    {
+        var handler = new FakeAppsScriptHandler();
+        var client = new AppsScriptClient(new HttpClient(handler));
+        var people = Enumerable.Range(0, 60)
+            .Select(index => new RosterPerson { Name = "가나다라마", Gender = "여성", AgeOrBirth = "1998-03-02", Phone = $"010-0000-{index:0000}" })
+            .ToList();
+        var result = await client.AddEventVisitsAsync(
+            new DashboardSettings { AppsScriptUrl = "https://example.test/exec" }, FakeAppsScriptHandler.Password,
+            "2026-12-30", Guid.NewGuid().ToString("N"), new string('가', 60), people, false, null, CancellationToken.None);
+        if (result.Added != 60 || string.Join(",", handler.EventOffsets) != "0,25,50" || handler.LongestUrl > 7500)
+            throw new InvalidOperationException($"행사 명단 나눠 보내기 테스트에 실패했습니다: {result.Added}, {string.Join(",", handler.EventOffsets)}, {handler.LongestUrl}");
+    }
+
     private sealed class FakeAppsScriptHandler : HttpMessageHandler
     {
         public const string Password = "admin-test-password";
@@ -985,6 +1079,8 @@ internal static class SelfTest
         public int MemberLookupCount { get; private set; }
         public int MonthlyPerformanceCount { get; private set; }
         public string LastPerformanceStartDate { get; private set; } = "";
+        public List<int> EventOffsets { get; } = [];
+        public int LongestUrl { get; private set; }
         public string LastPerformanceEndDate { get; private set; } = "";
 
         protected override Task<HttpResponseMessage> SendAsync(
@@ -994,6 +1090,7 @@ internal static class SelfTest
             var query = ParseQuery(request.RequestUri!);
             var action = query.GetValueOrDefault("action", "");
             var payload = JsonDocument.Parse(query.GetValueOrDefault("payload", "{}")).RootElement;
+            LongestUrl = Math.Max(LongestUrl, request.RequestUri!.AbsoluteUri.Length);
             string json;
 
             if (action == "adminChallenge")
@@ -1093,6 +1190,11 @@ internal static class SelfTest
                     }
                   }
                   """;
+            }
+            else if (action == "adminAddEventVisits")
+            {
+                EventOffsets.Add(payload.GetProperty("offset").GetInt32());
+                json = JsonSerializer.Serialize(new { ok = true, added = payload.GetProperty("people").GetArrayLength() });
             }
             else if (action == "adminMonthlyPerformance")
             {
